@@ -1,0 +1,109 @@
+name: Official public media inventory
+on:
+  push:
+    branches: [media/official-source-inventory]
+    paths: ['.github/workflows/official-media-inventory.yml']
+permissions: {}
+jobs:
+  inspect:
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - name: Read public source HTML (no write access)
+        shell: bash
+        run: |
+          python3 - <<'PY'
+          import urllib.request, urllib.parse, re, json, html
+          from html.parser import HTMLParser
+          SOURCE = 'https://xn----8sblerqppikg6j.xn--p1ai/'
+          HOST = urllib.parse.urlsplit(SOURCE).hostname
+          ALLOWED = {HOST, 'mlu0npynhtjx.i.optimole.com'}
+          class Redirect(urllib.request.HTTPRedirectHandler):
+              def redirect_request(self, req, fp, code, msg, headers, newurl):
+                  if urllib.parse.urlsplit(newurl).hostname not in ALLOWED:
+                      raise ValueError('Redirect outside approved public source')
+                  return super().redirect_request(req, fp, code, msg, headers, newurl)
+          opener = urllib.request.build_opener(Redirect())
+          req = urllib.request.Request(SOURCE, headers={'User-Agent':'STROY-DETAIL public media inventory/1.0'})
+          with opener.open(req, timeout=30) as resp:
+              raw = resp.read(8000001)
+              if len(raw) > 8000000:
+                  raise ValueError('Source exceeds inspection limit')
+              body = raw.decode(resp.headers.get_content_charset() or 'utf-8', 'replace')
+              print('SOURCE_STATUS', resp.status, 'BYTES', len(raw))
+          class Node:
+              def __init__(self, tag, attrs, parent=None):
+                  self.tag, self.attrs, self.parent, self.children, self.parts = tag, dict(attrs), parent, [], []
+              def walk(self):
+                  yield self
+                  for child in self.children:
+                      yield from child.walk()
+              def txt(self):
+                  return ' '.join(self.parts + [child.txt() for child in self.children])
+          class Parser(HTMLParser):
+              def __init__(self):
+                  super().__init__(convert_charrefs=True)
+                  self.root = Node('root', [])
+                  self.cur = self.root
+              def handle_starttag(self, tag, attrs):
+                  node = Node(tag, attrs, self.cur)
+                  self.cur.children.append(node)
+                  if tag not in {'area','base','br','col','embed','hr','img','input','link','meta','param','source','track','wbr'}:
+                      self.cur = node
+              def handle_startendtag(self, tag, attrs):
+                  self.cur.children.append(Node(tag, attrs, self.cur))
+              def handle_endtag(self, tag):
+                  node = self.cur
+                  while node.parent is not None:
+                      if node.tag == tag:
+                          self.cur = node.parent
+                          return
+                      node = node.parent
+              def handle_data(self, data):
+                  if self.cur.tag not in {'script','style'}:
+                      self.cur.parts.append(data)
+          parser = Parser()
+          parser.feed(body)
+          nodes = list(parser.root.walk())
+          def media(n):
+              out = []
+              for item in n.walk():
+                  if item.tag in {'script','style','iframe','form','input'}:
+                      continue
+                  for key, value in item.attrs.items():
+                      if not value or key not in {'src','srcset','href','style','data-src','data-srcset','data-lazy-src','data-original','data-bg','data-background','data-image','data-url','data-full','data-thumb','data-lazy','data-fancybox'} and not key.startswith('data-'):
+                          continue
+                      for match in re.findall(r'(?:https?://|//|/wp-content/)[^\s\x22\x27<>,();]+?\.(?:png|jpe?g|webp|avif|gif)(?=[\s\x22\x27<>,();?#]|$)', html.unescape(value), re.I):
+                          url = urllib.parse.urljoin(SOURCE, match)
+                          parts = urllib.parse.urlsplit(url)
+                          if parts.scheme == 'https' and parts.hostname in ALLOWED:
+                              url = urllib.parse.urlunsplit((parts.scheme,parts.netloc,parts.path,'',''))
+                              if url not in out:
+                                  out.append(url)
+              return out
+          heads = [n for n in nodes if n.tag in {'h2','h3','h4'} and 'жилой дом' in n.txt().lower()]
+          print('PROJECT_HEADINGS', len(heads))
+          for i, h in enumerate(heads[:30],1):
+              n = h
+              chain = []
+              for depth in range(7):
+                  if n.parent is None:
+                      break
+                  count = sum(x in heads for x in n.walk())
+                  if count > 1:
+                      break
+                  refs = media(n)
+                  chain.append([n.tag, re.sub(r'[^a-zA-Z0-9 _-]','',n.attrs.get('class',''))[:100],len(refs)])
+                  if refs:
+                      print('PROJECT_MEDIA',json.dumps({'index':i,'heading':' '.join(h.txt().split())[:100],'container':chain,'urls':refs[:8]},ensure_ascii=False))
+                      break
+                  n = n.parent
+              else:
+                  print('PROJECT_UNRESOLVED',i,chain)
+              if not any(z[2] for z in chain):
+                  print('PROJECT_UNRESOLVED',i,chain)
+          refs = media(parser.root)
+          print('TOTAL_PUBLIC_IMAGE_URLS',len(refs))
+          for u in refs[:120]:
+              print('PUBLIC_IMAGE',u)
+          PY
