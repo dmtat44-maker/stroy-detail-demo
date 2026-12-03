@@ -83,6 +83,7 @@ jobs:
               return out
           heads = [n for n in nodes if n.tag in {'h2','h3','h4'} and 'жилой дом' in n.txt().lower()]
           print('PROJECT_HEADINGS', len(heads))
+          covers = []
           for i, h in enumerate(heads[:30],1):
               n = h
               chain = []
@@ -95,13 +96,28 @@ jobs:
                   refs = media(n)
                   chain.append([n.tag, re.sub(r'[^a-zA-Z0-9 _-]','',n.attrs.get('class',''))[:100],len(refs)])
                   if refs:
-                      print('PROJECT_MEDIA',json.dumps({'index':i,'heading':' '.join(h.txt().split())[:100],'container':chain,'urls':refs[:8]},ensure_ascii=False))
+                      covers.append((i,refs[0]))
+                      print('PROJECT_MEDIA',json.dumps({'index':i,'heading':' '.join(h.txt().split())[:100],'container':chain,'urls':refs[:30]},ensure_ascii=False))
                       break
                   n = n.parent
               else:
                   print('PROJECT_UNRESOLVED',i,chain)
               if not any(z[2] for z in chain):
                   print('PROJECT_UNRESOLVED',i,chain)
+          from concurrent.futures import ThreadPoolExecutor
+          def check(item):
+              i, u = item
+              try:
+                  with opener.open(urllib.request.Request(u, headers={'User-Agent':'Mozilla/5.0','Accept':'image/avif,image/webp,image/*,*/*;q=0.8'}),timeout=15) as resp:
+                      first = resp.read(64)
+                      typ = resp.headers.get_content_type()
+                      ok = resp.status == 200 and typ.startswith('image/') and len(first) > 8
+                      return {'index':i,'status':resp.status,'type':typ,'ok':ok}
+              except Exception as e:
+                  return {'index':i,'ok':False,'error':type(e).__name__}
+          with ThreadPoolExecutor(max_workers=4) as pool:
+              for result in pool.map(check,covers):
+                  print('COVER_CHECK',json.dumps(result))
           refs = media(parser.root)
           print('TOTAL_PUBLIC_IMAGE_URLS',len(refs))
           for u in refs[:120]:
